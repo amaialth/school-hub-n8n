@@ -115,7 +115,7 @@ One document per chunk:
 | `student_name` | string | one or more, comma separated |
 | `grade` | string | `5` or `8,5` or `K` |
 | `step` | string | `asked_name` → `asked_student` → `asked_grade` → `done` |
-| `subscribed` | boolean | STOP sets false |
+| `subscribed` | boolean, or string if you import the CSV | STOP sets false. The workflows accept `true`, `"true"` and `"1"` |
 | `joined_at`, `updated_at` | string (ISO) | `updated_at` drives the 15-minute signup window |
 
 **`school_events`** (your own events, on top of the iCal feed)
@@ -274,7 +274,7 @@ Prompt rules (paraphrased; read the node for the exact text):
 - Use ONLY the SOURCES. Otherwise reply exactly with the fixed "could not find… check with the school office" line.
 - Under 80 words, plain text, end with `Source: <title or URL>`.
 
-Hits with `score < 0.5` are removed before the prompt is built. (The sticky note in the workflow says 0.6; the code uses 0.5. Pick one and make both agree.)
+Hits with `score < 0.5` are removed before the prompt is built.
 
 ### 06 · WhatsApp Onboarding
 
@@ -301,8 +301,6 @@ Hits with `score < 0.5` are removed before the prompt is built. (The sticky note
 - Keywords: `STOP`/`UNSUBSCRIBE`, `START`/`SUBSCRIBE`, `HELP`/`?`, `CHANGE`/`RESET`.
 - Unknown number → welcome + ask name. Then `asked_name` (ignores greetings like "hi", "vanakkam") → `asked_student` → `asked_grade` (keeps digits, `K` and commas) → `done`, subscribed.
 - `done` + subscribed + any other text → `route = 'qa'`.
-
-Note: the confirmation text says "06:30 school-day brief", but workflow 03 runs at 06:00. Align the text with the schedule.
 
 ### 07 · Send to Subscribers (the only sender)
 
@@ -340,7 +338,7 @@ Numbers are reduced to digits; group ids are kept as is.
 4. Import the workflows **in this order**: 07, 05, 06, 03, 04, 08, 01, 02. Execute Workflow nodes reference other workflows by id; after import, reopen each "Send via 07", "Reply via 07", "Ask 05 Q&A" node and pick the workflow from the list.
 5. Replace placeholders: school origin and sitemap (01), district email domain (02, 08), iCal URL (03, 04), latitude/longitude (03, 04), Evolution host and instance name (07), the browser-upload webhook path (01, choose a long random one), prompts mentioning the school (05).
 6. Run 01 (Start crawl now) and 02 (Start now) once. Check the collection fills with all four `source` values.
-7. Activate 02, 03, 04, 06, 08 (and 01 if you add a schedule). 05 and 07 are sub-workflows and need no activation in recent n8n versions, but keep them published.
+7. Publish 07 first, then 05: n8n refuses to publish a workflow that calls an unpublished one. Then publish 02, 03, 04, 06 and 08 (and 01 if you add a schedule or use the browser upload).
 8. In Evolution API, point the instance webhook at `/webhook/school-onboard` with event `MESSAGES_UPSERT`.
 9. From a second phone, send `@SchoolBot Hi` and finish the signup. Ask a question. Submit the announcement form with your own grade. Check `school_broadcasts`.
 
@@ -352,7 +350,7 @@ Numbers are reduced to digits; group ids are kept as is.
 | Q&A always says "could not find" | Index not active, wrong index name, or vectors not normalised; or `score < 0.5` for everything. Run the aggregate by hand in Atlas. |
 | Bot replies to itself forever | Loop guard removed, or your Evolution version uses a different message-id prefix for API sends. |
 | Parent's plain replies ignored | More than 15 minutes since the last signup step, or it's a group (needs `@SchoolBot`). |
-| Some families never get messages | Row not `step = done` or `subscribed` stored as a string other than `true`. |
+| Some families never get messages | Row not `step = done`, or `subscribed` holds something other than `true`, `"true"` or `"1"`. |
 | PDFs missing from answers | Download returned HTML (consent/login page) and was filtered out, or file > 8 MB. |
 | Gemini 429 errors | Lower batch sizes / raise batch intervals; retries are already on. |
 

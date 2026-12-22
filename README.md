@@ -52,7 +52,7 @@ Checked on 2026-12-22. Free tiers change, so look at each one again before you s
 
 ## Set it up
 
-1. Create three n8n Data Tables. The headers are in [data-tables/](data-tables/). In `school_families`, make `subscribed` a boolean.
+1. Create three n8n Data Tables. The headers are in [data-tables/](data-tables/). If you create them by importing the CSV files, n8n makes every column a string, and that works. If you create `school_families` by hand, make `subscribed` a boolean.
 2. Create the Atlas collection and add the search index from [atlas/vector_index.json](atlas/vector_index.json), named `vector_index`.
 3. Import the workflows in this order: **07, 05, 06, 03, 04, 08, 01, 02**.
 4. Add your own credentials: Gemini, MongoDB, Gmail, and a Header Auth for Evolution API.
@@ -70,7 +70,7 @@ Checked on 2026-12-22. Free tiers change, so look at each one again before you s
 | `YOUR_EVOLUTION_HOST`, `YOUR_INSTANCE` | 07 |
 | `America/New_York` | 01, 03, 04, 05 |
 
-7. Run 01 and 02 once by hand, then activate the rest.
+7. Publish 07 first, then 05. n8n won't publish the workflows that call them until they are published. Run 01 and 02 once by hand, then publish the rest.
 8. **Test with your own number first.** Send `@SchoolBot Hi` and finish the signup.
 
 The full guide, with every node, the data model and troubleshooting, is in [docs/SETUP.md](docs/SETUP.md).
