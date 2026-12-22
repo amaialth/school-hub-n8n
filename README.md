@@ -2,9 +2,9 @@
 
 Eight n8n workflows that read a school's website, emails and calendar, and turn them into a WhatsApp service for parents. My own setup costs $0 in subscriptions and API bills.
 
-![We missed it](docs/cover.jpg)
+[![We missed it](docs/cover.jpg)](https://youtu.be/NY-toZXK4lU)
 
-Video walkthrough: _link coming when the video is published_
+**Watch:** [video walkthrough on YouTube](https://youtu.be/NY-toZXK4lU) · **Read:** [the full write-up on my blog](https://blog.creativestudio14.com/post/n8n-school-whatsapp-bot/)
 
 ## What it does
 
