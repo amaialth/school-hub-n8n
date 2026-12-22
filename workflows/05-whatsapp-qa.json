@@ -1,0 +1,196 @@
+{
+  "name": "School Hub 05 - WhatsApp Q&A",
+  "nodes": [
+    {
+      "id": "node-001",
+      "name": "Question from 06",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        400
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "node-002",
+      "name": "Embed question (Gemini 1536)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        400
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: \"models/gemini-embedding-001\", content: { parts: [{ text: $json.question }] }, taskType: \"RETRIEVAL_QUERY\", outputDimensionality: 1536 }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      }
+    },
+    {
+      "id": "node-003",
+      "name": "Vector search n8n.test",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.1,
+      "position": [
+        680,
+        400
+      ],
+      "parameters": {
+        "operation": "aggregate",
+        "collection": "n8n.test",
+        "query": "={{ JSON.stringify([\n  { $vectorSearch: { index: 'vector_index', path: 'embedding', queryVector: (() => { const v = $json.embedding.values; const n = Math.sqrt(v.reduce((t, x) => t + x * x, 0)) || 1; return v.map(x => x / n); })(), numCandidates: 300, limit: 30 } },\n  { $match: { source: { $in: ['school_web', 'school_web_pdf', 'school_email', 'school_email_attachment'] } } },\n  { $limit: 8 },\n  { $project: { _id: 0, text: 1, source: 1, url: 1, title: 1, date: 1, score: { $meta: 'vectorSearchScore' } } }\n]) }}"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "node-004",
+      "name": "Gemini answer from sources only",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        400
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => {\n  const q = $('Question from 06').first().json;\n  const hits = $('Vector search n8n.test').all().map(i => i.json).filter(h => h.text && (h.score || 0) >= 0.5);\n  const ctx = hits.map((h, i) => '[' + (i + 1) + '] ' + (h.title || h.source) + ' — ' + (h.url || h.source) + '\\n' + h.text).join('\\n\\n');\n  const prompt = 'You answer parents of a YOUR SCHOOL NAME student (YOUR DISTRICT) on WhatsApp. Today is ' + $now.setZone('America/New_York').toFormat('cccc, LLLL d, yyyy') + '. Child: ' + (q.student || '') + ', grade ' + (q.grade || '?') + '.\\n' +\n    'The SOURCES are the school website pages and emails. Answer from them even if the date has passed (then say it already happened).\\n' +\n    'Use ONLY the SOURCES. If they do not contain the answer, reply exactly: I could not find that in the school website or emails. Please check with the school office.\\n' +\n    'Keep it under 80 words, plain text, no markdown headings. End with: Source: <title or URL of the source you used>.\\n\\n' +\n    'SOURCES:\\n' + (ctx || '(none)') + '\\n\\nQUESTION: ' + q.question;\n  return JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 400 } });\n})() }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "node-005",
+      "name": "Reply payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1160,
+        400
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ kind: 'qa_answer', messages: [{ to: $('Question from 06').first().json.number, text: ($json.candidates?.[0]?.content?.parts?.[0]?.text || 'I could not find that in the school website or emails. Please check with the school office.').trim() }] }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "node-006",
+      "name": "Reply via 07",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1400,
+        400
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_07_ID",
+          "cachedResultName": "School Hub 07 - Send to Subscribers"
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "node-007",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        416,
+        304
+      ],
+      "parameters": {
+        "content": "## 05 · WhatsApp Q&A (RAG)\nQuestion → Gemini embedding (1536, RETRIEVAL_QUERY) → Atlas $vectorSearch on **vector_index** → Gemini answers from the top hits only.\n\n- Hits below a 0.5 score are dropped, so a weak match gives \"I could not find that\" instead of a guess.\n- Every answer ends with its source.\n- Needs the Atlas vector index (see DOCUMENTATION.md) and 01/02 to have filled the collection.\n- Replace YOUR SCHOOL NAME / YOUR DISTRICT in the Gemini prompt.",
+        "color": 7,
+        "width": 880,
+        "height": 224
+      }
+    }
+  ],
+  "connections": {
+    "Question from 06": {
+      "main": [
+        [
+          {
+            "node": "Embed question (Gemini 1536)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed question (Gemini 1536)": {
+      "main": [
+        [
+          {
+            "node": "Vector search n8n.test",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vector search n8n.test": {
+      "main": [
+        [
+          {
+            "node": "Gemini answer from sources only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini answer from sources only": {
+      "main": [
+        [
+          {
+            "node": "Reply payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply payload": {
+      "main": [
+        [
+          {
+            "node": "Reply via 07",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

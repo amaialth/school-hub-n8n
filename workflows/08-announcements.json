@@ -1,0 +1,243 @@
+{
+  "name": "School Hub 08 - Announcements",
+  "nodes": [
+    {
+      "id": "node-001",
+      "name": "Announcement form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        200,
+        260
+      ],
+      "parameters": {
+        "formTitle": "School Hub announcement",
+        "formDescription": "Sends one WhatsApp to every subscribed family. Use {parent} and {student} to personalise.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Message",
+              "fieldType": "textarea",
+              "requiredField": true,
+              "placeholder": "Hi {parent}, school closes at 12:30 today."
+            },
+            {
+              "fieldLabel": "Grades",
+              "placeholder": "Leave blank for everyone, or 8 or 5,8"
+            }
+          ]
+        },
+        "options": {
+          "appendAttribution": false,
+          "respondWithOptions": {
+            "values": {
+              "formSubmittedText": "Queued — check school_broadcasts for delivery."
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-002",
+      "name": "Announcement → request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        260
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "kind",
+              "value": "announcement",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "text",
+              "value": "=📣 *School update*\n\n{{ $json.Message }}",
+              "type": "string"
+            },
+            {
+              "id": "a3",
+              "name": "grade",
+              "value": "={{ $json.Grades || \"\" }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-003",
+      "name": "New school email",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        560
+      ],
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 15,
+              "unit": "minutes"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "from:(your-district.example) newer_than:1d"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-004",
+      "name": "Gemini: does a parent need to know?",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        560
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  contents: [{ parts: [{ text: 'You triage school district emails for parents. Return JSON only: {\"alert\": true|false, \"summary\": \"max 2 sentences, plain words, include any date, time and action\", \"grades\": \"comma list of grade numbers it applies to, or empty for all\"}. alert=true only for closures, delays, early dismissal, deadlines, forms, events needing action, safety. Newsletters and generic notices are false.\\n\\nSUBJECT: ' + ($json.subject || '') + '\\n\\n' + String($json.text || '').slice(0, 6000) }] }],\n  generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }\n}) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "node-005",
+      "name": "Keep alerts, dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        560
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const state = $getWorkflowStaticData('global');\nstate.alerted = state.alerted || {};\nconst mails = $('New school email').all();\nconst out = [];\n$input.all().forEach(function (item, i) {\n  const m = (mails[i] || {}).json || {};\n  if (!m.id || state.alerted[m.id]) { return; }\n  let r = {};\n  try { r = JSON.parse(item.json.candidates[0].content.parts[0].text); } catch (e) { return; }\n  state.alerted[m.id] = new Date().toISOString();\n  if (!r.alert || !r.summary) { return; }\n  out.push({ json: { kind: 'email_alert', text: '📬 *From the school*\\n\\n' + r.summary + '\\n\\n_Subject: ' + (m.subject || '') + '_', grade: r.grades || '' } });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "node-006",
+      "name": "Send via 07",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        940,
+        400
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_07_ID",
+          "cachedResultName": "School Hub 07 - Send to Subscribers"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "node-007",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        416,
+        160
+      ],
+      "parameters": {
+        "content": "## 08 · Announcements to all subscribers\n**Form** — open the form URL, type, submit. Blank grades = everyone.\n**Email alert** — every school email is triaged by Gemini; only closures, delays, deadlines, forms and safety become a WhatsApp. Each mail alerts at most once.\n\nBoth go through 07, which skips families who replied STOP.\nReplace your-district.example in the Gmail trigger.",
+        "color": 5,
+        "width": 656,
+        "height": 528
+      }
+    }
+  ],
+  "connections": {
+    "Announcement form": {
+      "main": [
+        [
+          {
+            "node": "Announcement → request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Announcement → request": {
+      "main": [
+        [
+          {
+            "node": "Send via 07",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New school email": {
+      "main": [
+        [
+          {
+            "node": "Gemini: does a parent need to know?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini: does a parent need to know?": {
+      "main": [
+        [
+          {
+            "node": "Keep alerts, dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep alerts, dedupe": {
+      "main": [
+        [
+          {
+            "node": "Send via 07",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

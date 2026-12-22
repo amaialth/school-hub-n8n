@@ -1,0 +1,647 @@
+{
+  "name": "School Hub 02 - Email to RAG (Atlas)",
+  "nodes": [
+    {
+      "id": "node-001",
+      "name": "Start now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "node-002",
+      "name": "Clear old email chunks",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.1,
+      "position": [
+        420,
+        0
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "delete",
+        "collection": "n8n.test",
+        "query": "{ \"source\": { \"$in\": [\"school_email\", \"school_email_attachment\"] } }"
+      }
+    },
+    {
+      "id": "node-003",
+      "name": "Get school emails (last 120 days)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        640,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 300,
+        "simple": false,
+        "filters": {
+          "includeSpamTrash": false,
+          "q": "from:(your-district.example) newer_than:120d",
+          "readStatus": "both"
+        },
+        "options": {
+          "dataPropertyAttachmentsPrefixName": "attachment_",
+          "downloadAttachments": true
+        }
+      }
+    },
+    {
+      "id": "node-004",
+      "name": "New school email",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {
+        "event": "messageReceived",
+        "simple": false,
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "unit": "minutes",
+              "value": 10
+            }
+          ]
+        },
+        "filters": {
+          "includeSpamTrash": false,
+          "q": "from:(your-district.example)",
+          "readStatus": "both"
+        },
+        "options": {
+          "dataPropertyAttachmentsPrefixName": "attachment_",
+          "downloadAttachments": true
+        }
+      }
+    },
+    {
+      "id": "node-005",
+      "name": "Remember already-indexed mail",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Production polls only: skip mail ids already indexed.\nconst state = $getWorkflowStaticData('global');\nif (!state.mailIndexed) { state.mailIndexed = {}; }\nconst out = [];\nfor (const item of $input.all()) {\n  const id = item.json.id || '';\n  if (!id || state.mailIndexed[id]) { continue; }\n  state.mailIndexed[id] = true;\n  out.push(item);\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-006",
+      "name": "Mail -> chunks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Cleans each school email (drops tracking links and the mailing platform's footer), chunks it,\n// and groups chunks (max 50) so each group is embedded in one Gemini batch call.\nconst SIZE = 1000;\nconst OVERLAP = 150;\nconst GROUP = 50;\nconst chunks = [];\nfor (const item of $input.all()) {\n  const m = item.json || {};\n  const v0 = (m.from && m.from.value && m.from.value[0]) || {};\n  const fromAddr = v0.address || m.From || '';\n  const fromName = v0.name || '';\n  const subject = m.subject || m.Subject || '(no subject)';\n  const date = m.date || '';\n  const sent = date ? new Date(date).toDateString() : '';\n  let body = (typeof m.text === 'string' && m.text.trim()) ? m.text : String(m.html || m.textAsHtml || '')\n    .replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<br\\s*\\/?>/gi, '\\n')\n    .replace(/<\\/(p|div|li|tr|h[1-6])>/gi, '\\n')\n    .replace(/<[^>]+>/g, ' ');\n  body = body\n    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, \"'\").replace(/&quot;/g, '\"').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n    .replace(/\\[?https?:\\/\\/[^\\s\\]>]+\\]?/g, ' ')\n    .replace(/You(?:'|’)re receiving this email on behalf of[\\s\\S]*$/i, ' ')\n    .replace(/powered\\s+by\\s*$/i, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n  if (body.length < 20) { continue; }\n  const prefix = '[School email: ' + subject + ' | from ' + (fromName || fromAddr) + ' | sent ' + sent + '] ';\n  let start = 0;\n  let i = 0;\n  while (start < body.length) {\n    const end = Math.min(start + SIZE, body.length);\n    const piece = body.slice(start, end).trim();\n    if (piece.length > 20) {\n      chunks.push({ text: prefix + piece, source: 'school_email', url: 'gmail:' + (m.id || ''), title: subject, sender: fromAddr, date: date, chunkIndex: i });\n      i = i + 1;\n    }\n    if (end === body.length) { break; }\n    start = end - OVERLAP;\n  }\n}\nconst out = [];\nfor (let g = 0; g < chunks.length; g += GROUP) { out.push({ json: { chunks: chunks.slice(g, g + GROUP) } }); }\nreturn out;"
+      }
+    },
+    {
+      "id": "node-007",
+      "name": "Embed mail chunks (Gemini batch)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1120,
+        160
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: $json.chunks.map(c => ({ model: 'models/gemini-embedding-001', content: { parts: [{ text: c.text }] }, taskType: 'RETRIEVAL_DOCUMENT', outputDimensionality: 1536 })) }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 1500,
+              "batchSize": 1
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "node-008",
+      "name": "Attach vector to chunk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Pairs each embedding with its chunk, unit-normalises it (the Atlas index uses dotProduct) and emits one document per chunk.\nconst out = [];\nconst items = $input.all();\nconst now = new Date().toISOString();\nfor (let i = 0; i < items.length; i++) {\n  const embs = (items[i].json && items[i].json.embeddings) || [];\n  let group = [];\n  try { group = $('Mail -> chunks').itemMatching(i).json.chunks || []; } catch (e) { group = []; }\n  for (let k = 0; k < group.length; k++) {\n    const v = embs[k] && embs[k].values;\n    if (!Array.isArray(v) || v.length !== 1536) { continue; }\n    const n = Math.sqrt(v.reduce(function (t, x) { return t + x * x; }, 0)) || 1;\n    out.push({ json: Object.assign({}, group[k], { embedding: v.map(function (x) { return x / n; }), indexed_at: now }) });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-009",
+      "name": "Insert mail chunk into n8n.test",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.5,
+      "position": [
+        1560,
+        160
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "insert",
+        "collection": "n8n.test",
+        "fields": "text,source,url,title,sender,date,chunkIndex,embedding,indexed_at"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-010",
+      "name": "Find PDF links & files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        480
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// One item per PDF in each school email.\n// Real attachments carry the file in binary.data; linked PDFs (mailing-platform download links, or Google Drive) carry a url to download.\nconst out = [];\nconst seen = {};\nfor (const item of $input.all()) {\n  const m = item.json || {};\n  const meta = {\n    subject: m.subject || m.Subject || '(no subject)',\n    sender: (m.from && m.from.value && m.from.value[0] && m.from.value[0].address) || m.From || '',\n    date: m.date || '',\n    messageId: m.id || ''\n  };\n  const b = item.binary || {};\n  for (const key of Object.keys(b)) {\n    const f = b[key] || {};\n    const name = f.fileName || key;\n    if (!/pdf/i.test(f.mimeType || '') && !/\\.pdf$/i.test(name)) { continue; }\n    out.push({ json: Object.assign({}, meta, { fileName: name, url: '' }), binary: { data: f } });\n  }\n  const html = typeof m.html === 'string' ? m.html : String(m.textAsHtml || '');\n  const re = /<a\\b([^>]*)>([\\s\\S]*?)<\\/a>/gi;\n  let x;\n  while ((x = re.exec(html)) !== null) {\n    const attrs = x[1];\n    const href = (attrs.match(/href\\s*=\\s*[\"']([^\"']+)[\"']/i) || [])[1];\n    if (!href || !/^https?:/i.test(href)) { continue; }\n    const dl = (attrs.match(/download\\s*=\\s*[\"']([^\"']+)[\"']/i) || [])[1] || '';\n    const label = x[2].replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\\s+/g, ' ').trim();\n    let url = href.replace(/&amp;/g, '&');\n    const drive = url.match(/drive\\.google\\.com\\/(?:file\\/d\\/|open\\?id=)([\\w-]+)/);\n    const isPdf = /\\.pdf\\b/i.test(dl) || /\\.pdf\\b/i.test(label) || /\\.pdf(\\?|$)/i.test(url) || !!drive;\n    if (!isPdf) { continue; }\n    if (drive) { url = 'https://drive.google.com/uc?export=download&id=' + drive[1]; }\n    const k = meta.messageId + '|' + url;\n    if (seen[k]) { continue; }\n    seen[k] = true;\n    out.push({ json: Object.assign({}, meta, { fileName: dl || label || 'attachment.pdf', url: url }) });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-011",
+      "name": "Linked PDF?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        480
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.url }}",
+              "operator": {
+                "operation": "notEmpty",
+                "singleValue": true,
+                "type": "string"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-012",
+      "name": "Download PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1340,
+        400
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 800,
+              "batchSize": 3
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 10
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-013",
+      "name": "Only real PDFs under 8 MB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        600
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Drops downloads that are not PDFs (e.g. an HTML login page) and very large files that can exhaust n8n's memory.\nconst MAX = 8 * 1024 * 1024;\nfunction bytes(f) {\n  if (typeof f.bytes === 'number') { return f.bytes; }\n  const m = String(f.fileSize || '').match(/([\\d.]+)\\s*(B|kB|KB|MB|GB)/i);\n  if (!m) { return 0; }\n  const mult = { b: 1, kb: 1024, mb: 1048576, gb: 1073741824 }[m[2].toLowerCase()];\n  return parseFloat(m[1]) * mult;\n}\nconst out = [];\n$input.all().forEach(function (it, i) {\n  const f = it.binary && it.binary.data;\n  if (!f) { return; }\n  const isPdf = /pdf/i.test(f.mimeType || '') || /\\.pdf$/i.test(f.fileName || '');\n  if (!isPdf || bytes(f) > MAX) { return; }\n  out.push({ json: it.json, binary: it.binary, pairedItem: { item: i } });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "node-014",
+      "name": "PDF -> base64",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        600
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Turns each PDF file into base64 so Gemini can read it.\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  let buf;\n  try { buf = await this.helpers.getBinaryDataBuffer(i, 'data'); } catch (e) { continue; }\n  if (!buf || !buf.length) { continue; }\n  out.push({ json: { b64: buf.toString('base64') }, pairedItem: { item: i } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-015",
+      "name": "Read PDF (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2000,
+        600
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [ { inline_data: { mime_type: 'application/pdf', data: $json.b64 } }, { text: 'Extract all the text of this PDF document. Keep every date, time, place, name, list and table row. Return plain text only, no commentary.' } ] }], generationConfig: { temperature: 0, maxOutputTokens: 16000, thinkingConfig: { thinkingBudget: 0 } } }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 1000,
+              "batchSize": 1
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "node-016",
+      "name": "PDF text -> chunks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        480
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Chunks the text Gemini read from each PDF and groups chunks (max 50) for one batch embedding call.\nconst SIZE = 1000;\nconst OVERLAP = 150;\nconst GROUP = 50;\nconst chunks = [];\nconst items = $input.all();\nfor (let idx = 0; idx < items.length; idx++) {\n  const j = items[idx].json || {};\n  const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;\n  const raw = parts ? parts.map(function (p) { return p.text || ''; }).join('\\n') : (Array.isArray(j.text) ? j.text.join('\\n') : String(j.text || ''));\n  const body = raw.replace(/\\s+/g, ' ').trim();\n  if (body.length < 40) { continue; }\n  let meta = {};\n  try { meta = $('Find PDF links & files').itemMatching(idx).json || {}; } catch (e) { meta = {}; }\n  const sent = meta.date ? new Date(meta.date).toDateString() : '';\n  const prefix = '[School email attachment: ' + (meta.fileName || 'PDF') + ' | email: ' + (meta.subject || '') + ' | sent ' + sent + '] ';\n  let start = 0;\n  let i = 0;\n  while (start < body.length) {\n    const end = Math.min(start + SIZE, body.length);\n    const piece = body.slice(start, end).trim();\n    if (piece.length > 40) {\n      chunks.push({ text: prefix + piece, source: 'school_email_attachment', url: meta.url || ('gmail:' + (meta.messageId || '')), title: (meta.subject || '') + ' — ' + (meta.fileName || ''), sender: meta.sender || '', date: meta.date || '', chunkIndex: i });\n      i = i + 1;\n    }\n    if (end === body.length) { break; }\n    start = end - OVERLAP;\n  }\n}\nconst out = [];\nfor (let g = 0; g < chunks.length; g += GROUP) { out.push({ json: { chunks: chunks.slice(g, g + GROUP) } }); }\nreturn out;"
+      }
+    },
+    {
+      "id": "node-017",
+      "name": "Embed PDF chunks (Gemini batch)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2440,
+        480
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: $json.chunks.map(c => ({ model: 'models/gemini-embedding-001', content: { parts: [{ text: c.text }] }, taskType: 'RETRIEVAL_DOCUMENT', outputDimensionality: 1536 })) }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 1500,
+              "batchSize": 1
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "node-018",
+      "name": "Attach vector to PDF chunk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2660,
+        480
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Pairs each embedding with its chunk, unit-normalises it (the Atlas index uses dotProduct) and emits one document per chunk.\nconst out = [];\nconst items = $input.all();\nconst now = new Date().toISOString();\nfor (let i = 0; i < items.length; i++) {\n  const embs = (items[i].json && items[i].json.embeddings) || [];\n  let group = [];\n  try { group = $('PDF text -> chunks').itemMatching(i).json.chunks || []; } catch (e) { group = []; }\n  for (let k = 0; k < group.length; k++) {\n    const v = embs[k] && embs[k].values;\n    if (!Array.isArray(v) || v.length !== 1536) { continue; }\n    const n = Math.sqrt(v.reduce(function (t, x) { return t + x * x; }, 0)) || 1;\n    out.push({ json: Object.assign({}, group[k], { embedding: v.map(function (x) { return x / n; }), indexed_at: now }) });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-019",
+      "name": "Insert PDF chunk into n8n.test",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.5,
+      "position": [
+        2880,
+        480
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "insert",
+        "collection": "n8n.test",
+        "fields": "text,source,url,title,sender,date,chunkIndex,embedding,indexed_at"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-020",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        880,
+        -260
+      ],
+      "parameters": {
+        "content": "## 02 · School email -> Atlas (n8n.test)\n- **Live:** every 10 min, new mail from your-district.example (read or unread) is indexed once (mail ids remembered).\n- **Backfill (Start now):** clears old email chunks, then re-indexes the last 120 days.\n- **Body** -> cleaned (tracking links + footer removed) -> 1000-char chunks -> Gemini batch embed -> source=school_email.\n- **PDFs:** real attachments and linked PDFs (many school mailers send attachments as links) are downloaded, read by Gemini, chunked -> source=school_email_attachment.\n- Replace your-district.example in both Gmail nodes.",
+        "color": 4,
+        "width": 900,
+        "height": 200
+      }
+    }
+  ],
+  "connections": {
+    "Start now": {
+      "main": [
+        [
+          {
+            "node": "Clear old email chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear old email chunks": {
+      "main": [
+        [
+          {
+            "node": "Get school emails (last 120 days)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get school emails (last 120 days)": {
+      "main": [
+        [
+          {
+            "node": "Mail -> chunks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find PDF links & files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New school email": {
+      "main": [
+        [
+          {
+            "node": "Remember already-indexed mail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember already-indexed mail": {
+      "main": [
+        [
+          {
+            "node": "Mail -> chunks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Find PDF links & files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mail -> chunks": {
+      "main": [
+        [
+          {
+            "node": "Embed mail chunks (Gemini batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed mail chunks (Gemini batch)": {
+      "main": [
+        [
+          {
+            "node": "Attach vector to chunk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach vector to chunk": {
+      "main": [
+        [
+          {
+            "node": "Insert mail chunk into n8n.test",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find PDF links & files": {
+      "main": [
+        [
+          {
+            "node": "Linked PDF?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Linked PDF?": {
+      "main": [
+        [
+          {
+            "node": "Download PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Only real PDFs under 8 MB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download PDF": {
+      "main": [
+        [
+          {
+            "node": "Only real PDFs under 8 MB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only real PDFs under 8 MB": {
+      "main": [
+        [
+          {
+            "node": "PDF -> base64",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF -> base64": {
+      "main": [
+        [
+          {
+            "node": "Read PDF (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read PDF (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "PDF text -> chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF text -> chunks": {
+      "main": [
+        [
+          {
+            "node": "Embed PDF chunks (Gemini batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed PDF chunks (Gemini batch)": {
+      "main": [
+        [
+          {
+            "node": "Attach vector to PDF chunk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach vector to PDF chunk": {
+      "main": [
+        [
+          {
+            "node": "Insert PDF chunk into n8n.test",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

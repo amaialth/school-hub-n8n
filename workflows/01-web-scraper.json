@@ -1,0 +1,962 @@
+{
+  "name": "School Hub 01 - Web Scraper (Atlas RAG)",
+  "nodes": [
+    {
+      "id": "node-001",
+      "name": "Start crawl now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "node-002",
+      "name": "Get sitemap",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-school.example/sitemap.xml",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-003",
+      "name": "Seed crawl queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Starts a fresh full crawl: home page + every URL in sitemap.xml. Links found on each page join the queue as the crawl runs.\nconst ORIGIN = 'https://your-school.example';\nconst MAX_PAGES = 800;\nfunction norm(u) {\n  const m = String(u || '').trim().match(/^(https?:\\/\\/[^\\/?#]+)([^?#]*)/i);\n  if (!m) { return ''; }\n  let s = m[1].toLowerCase() + (m[2] || '/');\n  if (s.length > ORIGIN.length + 1 && s.endsWith('/')) { s = s.slice(0, -1); }\n  return s;\n}\nconst state = $getWorkflowStaticData('global');\ndelete state.seen; delete state.frontier; delete state.pages;\nconst first = $input.first();\nconst xml = String((first && first.json && first.json.data) || '');\nconst urls = [ORIGIN + '/'];\nconst re = /<loc>\\s*([^<\\s]+)\\s*<\\/loc>/gi;\nlet m;\nwhile ((m = re.exec(xml)) !== null) { urls.push(m[1].replace(/&amp;/g, '&')); }\nconst c = { crawlId: new Date().toISOString(), seen: {}, queued: {}, frontier: [], pdfs: {}, pagesFetched: 0, pagesIndexed: 0, blocked: 0, maxPages: MAX_PAGES };\nfor (const u of urls) {\n  const n = norm(u);\n  if (!n || n.indexOf(ORIGIN) !== 0 || c.queued[n]) { continue; }\n  c.queued[n] = true;\n  c.frontier.push(n);\n}\nstate.crawl = c;\nreturn [{ json: { crawlId: c.crawlId, seeded: c.frontier.length, sitemapFound: xml.indexOf('<urlset') !== -1 } }];"
+      }
+    },
+    {
+      "id": "node-004",
+      "name": "Review crawl queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Hands out the next 15 unvisited URLs. hasMore=false ends the page loop.\nconst c = $getWorkflowStaticData('global').crawl;\nconst BATCH = 15;\nconst urls = [];\nwhile (c.frontier.length && urls.length < BATCH && c.pagesFetched < c.maxPages) {\n  const u = c.frontier.shift();\n  if (c.seen[u]) { continue; }\n  c.seen[u] = true;\n  c.pagesFetched = c.pagesFetched + 1;\n  urls.push(u);\n}\nreturn [{ json: { urls: urls, hasMore: urls.length > 0, crawlId: c.crawlId, pagesFetched: c.pagesFetched, stillQueued: c.frontier.length } }];"
+      }
+    },
+    {
+      "id": "node-005",
+      "name": "Batch has URLs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.hasMore }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-006",
+      "name": "Unroll batch to URLs",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        300
+      ],
+      "parameters": {
+        "fieldToSplitOut": "urls"
+      }
+    },
+    {
+      "id": "node-007",
+      "name": "Fetch school page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1520,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.urls }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 1000,
+              "batchSize": 5
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-008",
+      "name": "Scrape page to text + links",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Turns each fetched page into clean text, queues every same-site link it finds, and remembers linked PDFs.\n// Always emits one item per page so the crawl loop never stalls. (No URL() here: the Code sandbox lacks it.)\nconst ORIGIN = 'https://your-school.example';\nconst c = $getWorkflowStaticData('global').crawl;\nconst SKIP_EXT = /\\.(jpg|jpeg|png|gif|svg|webp|ico|css|js|json|xml|zip|mp3|mp4|mov|avi|doc|docx|xls|xlsx|ppt|pptx|ics|rss)$/i;\nconst SECTION = /^\\/(page|article|news|events|documents|staff|o|dining|live-feed|calendar|athletics)(\\/|$)/i;\nfunction absolutize(raw, base) {\n  raw = String(raw || '').trim();\n  if (/^https?:\\/\\//i.test(raw)) { return raw; }\n  if (raw.indexOf('//') === 0) { return 'https:' + raw; }\n  if (raw.indexOf('/') === 0) { return ORIGIN + raw; }\n  const b = String(base || (ORIGIN + '/')).replace(/[?#].*$/, '');\n  return b.slice(0, b.lastIndexOf('/') + 1) + raw;\n}\nfunction parts(u) {\n  const m = String(u).match(/^(https?:\\/\\/[^\\/?#]+)([^?#]*)/i);\n  return m ? { origin: m[1].toLowerCase(), path: m[2] || '/' } : null;\n}\nfunction norm(u) {\n  const p = parts(u);\n  if (!p) { return ''; }\n  let s = p.origin + p.path;\n  if (s.length > ORIGIN.length + 1 && s.endsWith('/')) { s = s.slice(0, -1); }\n  return s;\n}\nfunction decode(s) {\n  return String(s).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, \"'\").replace(/&quot;/g, '\"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\\d+);/g, function (a, n) { return String.fromCharCode(Number(n)); });\n}\nfunction queue(u) {\n  const n = norm(u);\n  if (!n || n.indexOf(ORIGIN) !== 0 || c.seen[n] || c.queued[n]) { return; }\n  const path = n.slice(ORIGIN.length);\n  if (SKIP_EXT.test(path) || /\\/(api|_nuxt|_next|_fs-)/i.test(path)) { return; }\n  c.queued[n] = true;\n  c.frontier.push(n);\n}\nfunction addPdf(url, title, page) {\n  if (!c.pdfs[url]) {\n    let name = url.split('?')[0].split('/').pop() || 'document.pdf';\n    try { name = decodeURIComponent(name); } catch (e) {}\n    c.pdfs[url] = { url: url, title: title || name, page: page };\n  }\n}\nconst items = $input.all();\nconst out = [];\nfor (let idx = 0; idx < items.length; idx++) {\n  let pageUrl = '';\n  try { pageUrl = $('Unroll batch to URLs').itemMatching(idx).json.urls; } catch (e) { pageUrl = ''; }\n  const r = items[idx].json || {};\n  const html = typeof r.body === 'string' ? r.body : (typeof r.data === 'string' ? r.data : '');\n  const row = { url: pageUrl, title: '', text: '', status: r.statusCode || 0 };\n  if (!html || html.length < 200) { out.push({ json: row }); continue; }\n  if (/Client Challenge|cf-chl-|Just a moment\\.\\.\\./i.test(html.slice(0, 6000))) { c.blocked = c.blocked + 1; row.blocked = true; out.push({ json: row }); continue; }\n  const aRe = /<a\\b([^>]*)>([\\s\\S]*?)<\\/a>/gi;\n  let m;\n  while ((m = aRe.exec(html)) !== null) {\n    const href = (m[1].match(/href\\s*=\\s*[\"']([^\"']+)[\"']/i) || [])[1];\n    if (!href || /^(mailto|tel|javascript|#)/i.test(href)) { continue; }\n    const abs = absolutize(decode(href), pageUrl).split('#')[0];\n    const p = parts(abs);\n    if (!p) { continue; }\n    const label = decode(m[2].replace(/<[^>]+>/g, ' ')).replace(/\\s+/g, ' ').trim();\n    const drive = abs.match(/drive\\.google\\.com\\/(?:file\\/d\\/|open\\?id=)([\\w-]+)/);\n    if (drive) { addPdf('https://drive.google.com/uc?export=download&id=' + drive[1], label, pageUrl); continue; }\n    if (/\\.pdf$/i.test(p.path)) { addPdf(abs, label, pageUrl); continue; }\n    if (p.origin === ORIGIN) { queue(abs); }\n  }\n  const flat = html.replace(/\\\\u002F/gi, '/').replace(/\\\\\\//g, '/');\n  const pdfRe = /https?:\\/\\/[^\"'\\s<>()\\\\]+?\\.pdf/gi;\n  while ((m = pdfRe.exec(flat)) !== null) {\n    // Keep PDFs hosted by your school site or its CMS file host.\n    if (/apptegy|your-school\\.example/i.test(m[0])) { addPdf(m[0], '', pageUrl); }\n  }\n  const pathRe = /[\"'](\\/[a-z0-9][a-z0-9\\-\\/_&%.]*)[\"']/gi;\n  while ((m = pathRe.exec(flat)) !== null) {\n    if (SECTION.test(m[1])) { queue(ORIGIN + m[1]); }\n  }\n  const title = decode((html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i) || [])[1] || '').replace(/\\s+/g, ' ').trim();\n  const mainHtml = (html.match(/<main\\b[\\s\\S]*<\\/main>/i) || [])[0] || html;\n  let text = decode(mainHtml\n    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<noscript[\\s\\S]*?<\\/noscript>/gi, ' ')\n    .replace(/<!--[\\s\\S]*?-->/g, ' ')\n    .replace(/<(nav|header|footer)\\b[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<br\\s*\\/?>/gi, '\\n')\n    .replace(/<\\/(p|div|li|h[1-6]|tr|section|article)>/gi, '\\n')\n    .replace(/<[^>]+>/g, ' '))\n    .replace(/[ \\t]+/g, ' ').replace(/\\s*\\n\\s*/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n  if (text.length < 200) {\n    const js = (html.match(/<script[^>]*id=[\"']__(?:NEXT|NUXT)_DATA__[\"'][^>]*>([\\s\\S]*?)<\\/script>/i) || [])[1] || '';\n    if (js) {\n      const strs = js.match(/\"((?:[^\"\\\\]|\\\\.){40,})\"/g) || [];\n      const bits = [];\n      for (const s of strs) {\n        let v = '';\n        try { v = JSON.parse(s); } catch (e) { continue; }\n        if (/^https?:|^[\\w-]+\\/[\\w.+-]+$/.test(v)) { continue; }\n        bits.push(decode(String(v).replace(/<[^>]+>/g, ' ')));\n      }\n      const alt = bits.join('\\n').replace(/[ \\t]+/g, ' ').trim();\n      if (alt.length > text.length) { text = alt; }\n    }\n  }\n  row.title = title;\n  row.text = text;\n  if (text.length >= 120) { c.pagesIndexed = c.pagesIndexed + 1; }\n  out.push({ json: row });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-009",
+      "name": "Chunk + group pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// 1000-char chunks with 150 overlap, each prefixed with the page title; grouped (max 50) for one batch embedding call.\nconst SIZE = 1000;\nconst OVERLAP = 150;\nconst GROUP = 50;\nlet crawlId = '';\ntry { crawlId = $('Parse upload').first().json.crawlId; } catch (e) { crawlId = (($getWorkflowStaticData('global').crawl) || {}).crawlId || ''; }\nconst chunks = [];\nfor (const item of $input.all()) {\n  const body = String(item.json.text || '').replace(/\\s+/g, ' ').trim();\n  if (body.length < 60) { continue; }\n  const title = item.json.title || '';\n  const url = item.json.url || '';\n  const prefix = '[School website: ' + (title || url) + '] ';\n  let start = 0;\n  let i = 0;\n  while (start < body.length) {\n    const end = Math.min(start + SIZE, body.length);\n    const piece = body.slice(start, end).trim();\n    if (piece.length > 40) {\n      chunks.push({ text: prefix + piece, source: 'school_web', url: url, title: title, chunkIndex: i, crawlId: crawlId });\n      i = i + 1;\n    }\n    if (end === body.length) { break; }\n    start = end - OVERLAP;\n  }\n}\nconst out = [];\nfor (let g = 0; g < chunks.length; g += GROUP) { out.push({ json: { chunks: chunks.slice(g, g + GROUP) } }); }\nreturn out;"
+      }
+    },
+    {
+      "id": "node-010",
+      "name": "Embed page chunks (Gemini batch)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2180,
+        240
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: $json.chunks.map(c => ({ model: 'models/gemini-embedding-001', content: { parts: [{ text: c.text }] }, taskType: 'RETRIEVAL_DOCUMENT', outputDimensionality: 1536 })) }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 1500,
+              "batchSize": 1
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "node-011",
+      "name": "Attach vector to chunk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Pairs each embedding with its chunk, unit-normalises it (the Atlas index uses dotProduct) and emits one document per chunk.\nconst out = [];\nconst items = $input.all();\nconst now = new Date().toISOString();\nfor (let i = 0; i < items.length; i++) {\n  const embs = (items[i].json && items[i].json.embeddings) || [];\n  let group = [];\n  try { group = $('Chunk + group pages').itemMatching(i).json.chunks || []; } catch (e) { group = []; }\n  for (let k = 0; k < group.length; k++) {\n    const v = embs[k] && embs[k].values;\n    if (!Array.isArray(v) || v.length !== 1536) { continue; }\n    const n = Math.sqrt(v.reduce(function (t, x) { return t + x * x; }, 0)) || 1;\n    out.push({ json: Object.assign({}, group[k], { embedding: v.map(function (x) { return x / n; }), indexed_at: now }) });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-012",
+      "name": "Insert page chunks into n8n.test",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.5,
+      "position": [
+        2620,
+        240
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "insert",
+        "collection": "n8n.test",
+        "fields": "text,source,url,title,chunkIndex,crawlId,embedding,indexed_at"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-013",
+      "name": "Next batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        560
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// One item back to the queue, whatever this batch produced, so the crawl keeps going.\nreturn [{ json: { next: true } }];"
+      }
+    },
+    {
+      "id": "node-014",
+      "name": "Finish crawl",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        860
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Crawl summary. healthy=false (e.g. the site blocked us) keeps the previous crawl in the store.\nconst c = $getWorkflowStaticData('global').crawl || {};\nreturn [{ json: { crawlId: c.crawlId, pagesFetched: c.pagesFetched || 0, pagesIndexed: c.pagesIndexed || 0, blockedPages: c.blocked || 0, pdfsFound: Object.keys(c.pdfs || {}).length, healthy: (c.pagesIndexed || 0) >= 5 } }];"
+      }
+    },
+    {
+      "id": "node-015",
+      "name": "List site PDFs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        760
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Every PDF to index (max 300): from a browser upload, or from the server crawl's queue.\nlet list;\nlet up = null;\ntry { up = $('Parse upload').first().json; } catch (e) { up = null; }\nif (up) { list = up.pdfs; } else { const c = $getWorkflowStaticData('global').crawl || {}; list = Object.values(c.pdfs || {}); }\nreturn (list || []).filter(function (p) { return p && /^https?:/.test(p.url || ''); }).slice(0, 300).map(function (p) { return { json: { url: p.url, title: p.title || '', page: p.page || '' } }; });"
+      }
+    },
+    {
+      "id": "node-016",
+      "name": "Download site PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1740,
+        760
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 800,
+              "batchSize": 3
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 10
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-017",
+      "name": "Only real PDFs under 8 MB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        880
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Drops downloads that are not PDFs (e.g. an HTML login page) and very large files that can exhaust n8n's memory.\nconst MAX = 8 * 1024 * 1024;\nfunction bytes(f) {\n  if (typeof f.bytes === 'number') { return f.bytes; }\n  const m = String(f.fileSize || '').match(/([\\d.]+)\\s*(B|kB|KB|MB|GB)/i);\n  if (!m) { return 0; }\n  const mult = { b: 1, kb: 1024, mb: 1048576, gb: 1073741824 }[m[2].toLowerCase()];\n  return parseFloat(m[1]) * mult;\n}\nconst out = [];\n$input.all().forEach(function (it, i) {\n  const f = it.binary && it.binary.data;\n  if (!f) { return; }\n  const isPdf = /pdf/i.test(f.mimeType || '') || /\\.pdf$/i.test(f.fileName || '');\n  if (!isPdf || bytes(f) > MAX) { return; }\n  out.push({ json: it.json, binary: it.binary, pairedItem: { item: i } });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "node-018",
+      "name": "Site PDF -> base64",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2180,
+        880
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Turns each PDF file into base64 so Gemini can read it.\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  let buf;\n  try { buf = await this.helpers.getBinaryDataBuffer(i, 'data'); } catch (e) { continue; }\n  if (!buf || !buf.length) { continue; }\n  out.push({ json: { b64: buf.toString('base64') }, pairedItem: { item: i } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-019",
+      "name": "Read site PDF (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2400,
+        880
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [ { inline_data: { mime_type: 'application/pdf', data: $json.b64 } }, { text: 'Extract all the text of this PDF document. Keep every date, time, place, name, list and table row. Return plain text only, no commentary.' } ] }], generationConfig: { temperature: 0, maxOutputTokens: 16000, thinkingConfig: { thinkingBudget: 0 } } }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 1000,
+              "batchSize": 1
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "node-020",
+      "name": "Chunk + group site PDFs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2620,
+        760
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Chunks the text Gemini read from each site PDF and groups chunks (max 50) for one batch embedding call.\nconst SIZE = 1000;\nconst OVERLAP = 150;\nconst GROUP = 50;\nlet crawlId = '';\ntry { crawlId = $('Parse upload').first().json.crawlId; } catch (e) { crawlId = (($getWorkflowStaticData('global').crawl) || {}).crawlId || ''; }\nconst chunks = [];\nconst items = $input.all();\nfor (let idx = 0; idx < items.length; idx++) {\n  const j = items[idx].json || {};\n  const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;\n  const raw = parts ? parts.map(function (p) { return p.text || ''; }).join('\\n') : String(j.text || '');\n  const body = raw.replace(/\\s+/g, ' ').trim();\n  if (body.length < 40) { continue; }\n  let meta = {};\n  try { meta = $('List site PDFs').itemMatching(idx).json || {}; } catch (e) { meta = {}; }\n  const title = meta.title || 'School document';\n  const prefix = '[School website document: ' + title + '] ';\n  let start = 0;\n  let i = 0;\n  while (start < body.length) {\n    const end = Math.min(start + SIZE, body.length);\n    const piece = body.slice(start, end).trim();\n    if (piece.length > 40) {\n      chunks.push({ text: prefix + piece, source: 'school_web_pdf', url: meta.url || '', title: title, chunkIndex: i, crawlId: crawlId });\n      i = i + 1;\n    }\n    if (end === body.length) { break; }\n    start = end - OVERLAP;\n  }\n}\nconst out = [];\nfor (let g = 0; g < chunks.length; g += GROUP) { out.push({ json: { chunks: chunks.slice(g, g + GROUP) } }); }\nreturn out;"
+      }
+    },
+    {
+      "id": "node-021",
+      "name": "Embed site PDF chunks (Gemini batch)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2840,
+        760
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: $json.chunks.map(c => ({ model: 'models/gemini-embedding-001', content: { parts: [{ text: c.text }] }, taskType: 'RETRIEVAL_DOCUMENT', outputDimensionality: 1536 })) }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchInterval": 1500,
+              "batchSize": 1
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "node-022",
+      "name": "Attach vector to site PDF chunk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3060,
+        760
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Pairs each embedding with its chunk, unit-normalises it (the Atlas index uses dotProduct) and emits one document per chunk.\nconst out = [];\nconst items = $input.all();\nconst now = new Date().toISOString();\nfor (let i = 0; i < items.length; i++) {\n  const embs = (items[i].json && items[i].json.embeddings) || [];\n  let group = [];\n  try { group = $('Chunk + group site PDFs').itemMatching(i).json.chunks || []; } catch (e) { group = []; }\n  for (let k = 0; k < group.length; k++) {\n    const v = embs[k] && embs[k].values;\n    if (!Array.isArray(v) || v.length !== 1536) { continue; }\n    const n = Math.sqrt(v.reduce(function (t, x) { return t + x * x; }, 0)) || 1;\n    out.push({ json: Object.assign({}, group[k], { embedding: v.map(function (x) { return x / n; }), indexed_at: now }) });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-023",
+      "name": "Insert site PDF chunks into n8n.test",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.1,
+      "position": [
+        3280,
+        760
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "insert",
+        "collection": "n8n.test",
+        "fields": "text,source,url,title,chunkIndex,crawlId,embedding,indexed_at"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-024",
+      "name": "Crawl looks healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1520,
+        980
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.healthy }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-025",
+      "name": "Remove chunks from older crawls",
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.1,
+      "position": [
+        1740,
+        980
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "delete",
+        "collection": "n8n.test",
+        "query": "={{ JSON.stringify({ source: { $in: ['school_web', 'school_web_pdf'] }, crawlId: { $ne: $json.crawlId } }) }}"
+      }
+    },
+    {
+      "id": "node-026",
+      "name": "Browser upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        -300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "school-hub-ingest-CHANGE-ME-TO-A-LONG-RANDOM-STRING",
+        "responseMode": "onReceived",
+        "options": {
+          "allowedOrigins": "https://your-school.example"
+        }
+      }
+    },
+    {
+      "id": "node-027",
+      "name": "Parse upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        -300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Upload from the browser crawl: { crawlId, final, pages: [{url,title,text}], pdfs: [{url,title,page}] } (sent as text/plain JSON).\nlet b = $input.first().json.body;\nif (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) { b = {}; } }\nb = b || {};\nreturn [{ json: { crawlId: String(b.crawlId || ''), final: b.final === true, pages: Array.isArray(b.pages) ? b.pages : [], pdfs: Array.isArray(b.pdfs) ? b.pdfs : [] } }];"
+      }
+    },
+    {
+      "id": "node-028",
+      "name": "Browser pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        -380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// One item per uploaded page, shaped like the scraper's own pages.\nconst u = $input.first().json;\nreturn u.pages.filter(function (p) { return p && p.url && p.text; }).map(function (p) { return { json: { url: String(p.url), title: String(p.title || ''), text: String(p.text) } }; });"
+      }
+    },
+    {
+      "id": "node-029",
+      "name": "Final upload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        640,
+        -200
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.final && $json.crawlId.length > 0 }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-030",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        400,
+        -40
+      ],
+      "parameters": {
+        "content": "## 01 · Whole school site -> Atlas (n8n.test)\n- Seeds from **sitemap.xml** + home page, then follows every same-site link, 15 pages per loop, until nothing is left (cap 800 pages).\n- Pages -> clean text -> 1000-char chunks -> Gemini batch embed -> source=school_web. Linked PDFs -> Gemini reads them -> source=school_web_pdf.\n- Each crawl is tagged with crawlId; chunks from older crawls are deleted only if this crawl indexed 5+ pages, so a blocked crawl never empties the store.\n- Runs on demand (Start crawl now). Add a Schedule Trigger -> Get sitemap for a nightly crawl. **Browser upload** accepts pages crawled in a real browser when the site blocks servers.\n- Replace https://your-school.example everywhere (Get sitemap, Seed crawl queue, Scrape page, Browser upload origin) and set a long random webhook path.",
+        "color": 5,
+        "width": 1500,
+        "height": 200
+      }
+    }
+  ],
+  "connections": {
+    "Start crawl now": {
+      "main": [
+        [
+          {
+            "node": "Get sitemap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get sitemap": {
+      "main": [
+        [
+          {
+            "node": "Seed crawl queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seed crawl queue": {
+      "main": [
+        [
+          {
+            "node": "Review crawl queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review crawl queue": {
+      "main": [
+        [
+          {
+            "node": "Batch has URLs?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch has URLs?": {
+      "main": [
+        [
+          {
+            "node": "Unroll batch to URLs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finish crawl",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unroll batch to URLs": {
+      "main": [
+        [
+          {
+            "node": "Fetch school page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch school page": {
+      "main": [
+        [
+          {
+            "node": "Scrape page to text + links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrape page to text + links": {
+      "main": [
+        [
+          {
+            "node": "Chunk + group pages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Next batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next batch": {
+      "main": [
+        [
+          {
+            "node": "Review crawl queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk + group pages": {
+      "main": [
+        [
+          {
+            "node": "Embed page chunks (Gemini batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed page chunks (Gemini batch)": {
+      "main": [
+        [
+          {
+            "node": "Attach vector to chunk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach vector to chunk": {
+      "main": [
+        [
+          {
+            "node": "Insert page chunks into n8n.test",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish crawl": {
+      "main": [
+        [
+          {
+            "node": "List site PDFs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Crawl looks healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List site PDFs": {
+      "main": [
+        [
+          {
+            "node": "Download site PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download site PDF": {
+      "main": [
+        [
+          {
+            "node": "Only real PDFs under 8 MB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only real PDFs under 8 MB": {
+      "main": [
+        [
+          {
+            "node": "Site PDF -> base64",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Site PDF -> base64": {
+      "main": [
+        [
+          {
+            "node": "Read site PDF (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read site PDF (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Chunk + group site PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk + group site PDFs": {
+      "main": [
+        [
+          {
+            "node": "Embed site PDF chunks (Gemini batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed site PDF chunks (Gemini batch)": {
+      "main": [
+        [
+          {
+            "node": "Attach vector to site PDF chunk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach vector to site PDF chunk": {
+      "main": [
+        [
+          {
+            "node": "Insert site PDF chunks into n8n.test",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crawl looks healthy?": {
+      "main": [
+        [
+          {
+            "node": "Remove chunks from older crawls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Browser upload": {
+      "main": [
+        [
+          {
+            "node": "Parse upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse upload": {
+      "main": [
+        [
+          {
+            "node": "Browser pages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "List site PDFs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Final upload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Browser pages": {
+      "main": [
+        [
+          {
+            "node": "Chunk + group pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final upload?": {
+      "main": [
+        [
+          {
+            "node": "Remove chunks from older crawls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/New_York"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

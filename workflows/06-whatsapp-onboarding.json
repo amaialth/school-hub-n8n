@@ -1,0 +1,349 @@
+{
+  "name": "School Hub 06 - WhatsApp Onboarding",
+  "nodes": [
+    {
+      "id": "node-001",
+      "name": "Evolution webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        208,
+        400
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "school-onboard",
+        "options": {}
+      }
+    },
+    {
+      "id": "node-002",
+      "name": "Read message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const body = item.json.body || item.json;\n  const data = body.data || {};\n  const key = data.key || {};\n  if (body.event && String(body.event).toLowerCase().replace('_', '.') !== 'messages.upsert') { continue; }\n  // The School-Hub number may also be the owner's own WhatsApp. Owner messages (fromMe) count only when they\n  // START with @SchoolBot and were typed on a phone/desktop, not sent by the API (Baileys ids start 3EB0),\n  // so the bot's own replies can never trigger it again.\n  const fromMe = key.fromMe === true;\n  const typed = String((data.message || {}).conversation || ((data.message || {}).extendedTextMessage || {}).text || '').trim();\n  if (fromMe && (!/^@\\s*school\\s*-?\\s*bot\\b/i.test(typed) || String(key.id || '').indexOf('3EB0') === 0)) { continue; }\n  const jid = key.remoteJid || '';\n  if (!jid || jid.indexOf('@broadcast') !== -1 || jid.indexOf('@newsletter') !== -1) { continue; }\n  // Family groups are allowed: the group itself is the subscriber (id kept as 1203...@g.us).\n  const isGroup = jid.indexOf('@g.us') !== -1;\n  const m = data.message || {};\n  const raw = String(m.conversation || (m.extendedTextMessage && m.extendedTextMessage.text) || '').trim();\n  if (!raw) { continue; }\n  const handle = /@\\s*school\\s*-?\\s*bot\\b[:,]?/i;\n  const hasHandle = handle.test(raw);\n  const text = raw.replace(handle, ' ').replace(/\\s+/g, ' ').trim();\n  out.push({ json: { number: isGroup ? jid : jid.split('@')[0].replace(/[^0-9]/g, ''), pushName: data.pushName || '', text: text, hasHandle: hasHandle, isGroup: isGroup, strict: isGroup || fromMe } });\n}\nreturn out.slice(0, 1);"
+      }
+    },
+    {
+      "id": "node-003",
+      "name": "Find family",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        688,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "school_families"
+        },
+        "returnAll": false,
+        "limit": 1,
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "whatsapp",
+              "keyValue": "={{ $json.number }}"
+            }
+          ]
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "node-004",
+      "name": "Next step",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        928,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const msg = $('Read message').first().json;\nconst f = $input.first().json || {};\nconst known = !!f.whatsapp;\n// Shared number: only act on @SchoolBot, except plain replies during an active signup (15 min window).\nconst midSignup = known && ['asked_name', 'asked_student', 'asked_grade'].indexOf(f.step) !== -1;\nconst recent = f.updated_at && (Date.now() - new Date(f.updated_at).getTime()) < 15 * 60 * 1000;\n// In a group, always require @SchoolBot (other family chatter must never be taken as answers).\nif (!msg.hasHandle && (msg.strict || !(midSignup && recent))) { return []; }\nconst H = msg.strict ? '*@SchoolBot* ' : '';\nconst t = msg.text || (known && f.step === 'done' ? 'HELP' : 'Hi');\nconst up = t.toUpperCase();\nconst row = {\n  whatsapp: msg.number,\n  push_name: msg.pushName || f.push_name || '',\n  parent_name: f.parent_name || '',\n  student_name: f.student_name || '',\n  grade: f.grade || '',\n  step: f.step || 'asked_name',\n  subscribed: f.subscribed === true || f.subscribed === 'true',\n  joined_at: f.joined_at || $now.toISO(),\n  updated_at: $now.toISO(),\n};\nlet reply = '';\nlet route = 'reply';\nif (up === 'STOP' || up === 'UNSUBSCRIBE') {\n  row.subscribed = false;\n  reply = 'You are unsubscribed from School Hub updates. Send *@SchoolBot START* any time to come back.';\n} else if (up === 'START' || up === 'SUBSCRIBE') {\n  if (row.step === 'done') { row.subscribed = true; reply = 'Welcome back ' + row.parent_name + ' — updates for ' + row.student_name + ' (grade ' + row.grade + ') are on again.'; }\n  else { row.step = 'asked_name'; reply = 'Hi! Let us set you up. What is your name?'; }\n} else if (up === 'HELP' || up === '?') {\n  reply = known && row.step === 'done'\n    ? '🏫 *School Hub* — start your message with *@SchoolBot*\\n\\n• @SchoolBot <your question>\\n• @SchoolBot CHANGE — edit details\\n• @SchoolBot STOP / START — updates off/on\\n\\nYou are ' + (row.subscribed ? 'subscribed' : 'unsubscribed') + ' for ' + row.student_name + ' (grade ' + row.grade + ').'\n    : 'Send *@SchoolBot Hi* to sign up for School Hub updates.';\n} else if (up === 'RESET' || up === 'CHANGE') {\n  row.step = 'asked_name'; row.subscribed = false;\n  reply = 'Let us update your details. What is your name?';\n} else if (!known) {\n  row.step = 'asked_name';\n  reply = msg.isGroup\n    ? '👋 Welcome to *School Hub*! I will send this family group the daily brief, week ahead and urgent school updates.\\n\\nIn a group, start each answer with @SchoolBot.\\nWhat is the parent name for this group? e.g. *@SchoolBot Priya*'\n    : '👋 Welcome to *School Hub* — daily brief, week ahead and urgent school updates on WhatsApp.\\n\\nWhat is your name? (just reply — no @SchoolBot needed while we set you up)';\n} else if (row.step === 'asked_name' && /^(hi+|hello|hey|hai|start|namaste|vanakkam|good (morning|afternoon|evening))[!. ]*$/i.test(t)) {\n  reply = 'Hi again! What is the parent name? Reply ' + H + 'Priya';\n} else if (row.step === 'asked_name') {\n  row.parent_name = t.slice(0, 60); row.step = 'asked_student';\n  reply = 'Thanks ' + row.parent_name + '! What is your child\\'s first name? Reply ' + H + 'Aarav (more than one child: ' + H + 'Aarav, Meera)';\n} else if (row.step === 'asked_student') {\n  row.student_name = t.slice(0, 80); row.step = 'asked_grade';\n  reply = 'Which grade is ' + row.student_name + ' in? Reply ' + H + '8 (two children: ' + H + '8, 5)';\n} else if (row.step === 'asked_grade') {\n  const g = t.toUpperCase().replace(/GRADE/g, '').replace(/[^0-9K,]/g, '');\n  if (!g) { reply = 'Please send the grade as a number, e.g. ' + H + '8'; }\n  else {\n    row.grade = g; row.step = 'done'; row.subscribed = true;\n    reply = '✅ All set, ' + row.parent_name + '! You will get:\\n• 06:00 school-day brief (and a 17:00 preview the evening before)\\n• Sunday 17:00 week ahead\\n• urgent school updates\\n\\nThis number also runs other services, so start every message to me with *@SchoolBot*:\\n• @SchoolBot when is picture day?\\n• @SchoolBot STOP · START · CHANGE · HELP';\n  }\n} else if (row.step === 'done' && row.subscribed) {\n  route = 'qa';\n} else {\n  reply = 'You are currently unsubscribed. Send *@SchoolBot START* to get School Hub updates again.';\n}\nreturn [{ json: { route: route, row: row, question: t, messages: reply ? [{ to: msg.number, text: reply }] : [], kind: 'onboarding' } }];"
+      }
+    },
+    {
+      "id": "node-005",
+      "name": "Save family",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1168,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "school_families"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "whatsapp",
+              "keyValue": "={{ $json.row.whatsapp }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "whatsapp": "={{ $json.row.whatsapp }}",
+            "push_name": "={{ $json.row.push_name }}",
+            "parent_name": "={{ $json.row.parent_name }}",
+            "student_name": "={{ $json.row.student_name }}",
+            "grade": "={{ $json.row.grade }}",
+            "step": "={{ $json.row.step }}",
+            "subscribed": "={{ $json.row.subscribed }}",
+            "joined_at": "={{ $json.row.joined_at }}",
+            "updated_at": "={{ $json.row.updated_at }}"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-006",
+      "name": "Question for Q&A?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1408,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Next step').item.json.route }}",
+              "rightValue": "qa",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-007",
+      "name": "Q&A payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1664,
+        128
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ number: $('Next step').item.json.row.whatsapp, question: $('Next step').item.json.question, parent: $('Next step').item.json.row.parent_name, student: $('Next step').item.json.row.student_name, grade: $('Next step').item.json.row.grade }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "node-008",
+      "name": "Ask 05 Q&A",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1664,
+        288
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_05_ID",
+          "cachedResultName": "School Hub 05 - WhatsApp Q&A"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "node-009",
+      "name": "Reply payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1664,
+        528
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ kind: 'onboarding', messages: $('Next step').item.json.messages }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "node-010",
+      "name": "Reply via 07",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1904,
+        528
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_07_ID",
+          "cachedResultName": "School Hub 07 - Send to Subscribers"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "node-011",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        416,
+        304
+      ],
+      "parameters": {
+        "content": "## 06 · Onboarding + subscription (Evolution API)\nPoint the Evolution instance webhook (event MESSAGES_UPSERT) at **/webhook/school-onboard**.\n\nConversation: name → child → grade → subscribed. Keywords: **STOP**, **START**, **CHANGE**, **HELP**.\nEvery reply goes through 07 (so it is logged); questions from subscribed families go to 05.\nIgnores its own API echoes and status broadcasts. Family groups are supported (the group is the subscriber; @SchoolBot always required there).",
+        "color": 2,
+        "width": 1120,
+        "height": 224
+      }
+    }
+  ],
+  "connections": {
+    "Evolution webhook": {
+      "main": [
+        [
+          {
+            "node": "Read message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read message": {
+      "main": [
+        [
+          {
+            "node": "Find family",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find family": {
+      "main": [
+        [
+          {
+            "node": "Next step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next step": {
+      "main": [
+        [
+          {
+            "node": "Save family",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save family": {
+      "main": [
+        [
+          {
+            "node": "Question for Q&A?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Question for Q&A?": {
+      "main": [
+        [
+          {
+            "node": "Q&A payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q&A payload": {
+      "main": [
+        [
+          {
+            "node": "Ask 05 Q&A",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply payload": {
+      "main": [
+        [
+          {
+            "node": "Reply via 07",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

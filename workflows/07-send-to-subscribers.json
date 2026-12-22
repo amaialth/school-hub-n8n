@@ -1,0 +1,199 @@
+{
+  "name": "School Hub 07 - Send to Subscribers",
+  "nodes": [
+    {
+      "id": "node-001",
+      "name": "Called by a School Hub workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        200,
+        400
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "node-002",
+      "name": "Read subscribers",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "school_families"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "node-003",
+      "name": "Build outbox",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Called by a School Hub workflow').first().json;\nconst kind = req.kind || 'update';\nconst out = [];\n// Phone numbers -> digits only; WhatsApp group ids (1203...@g.us) are kept as-is.\nconst clean = function (n) { const v = String(n || '').trim(); return v.indexOf('@g.us') !== -1 ? v : v.replace(/[^0-9]/g, ''); };\nif (Array.isArray(req.messages)) {\n  for (const m of req.messages) {\n    const to = clean(m.to);\n    if (!to || !m.text) { continue; }\n    out.push({ json: { to: to, text: String(m.text), kind: kind } });\n  }\n  return out;\n}\nconst wanted = String(req.grade || '').toUpperCase().split(',').map(function (g) { return g.trim(); }).filter(function (g) { return g.length > 0; });\nconst seen = {};\nfor (const item of $input.all()) {\n  const s = item.json;\n  const to = clean(s.whatsapp);\n  if (!to || seen[to]) { continue; }\n  if (s.step !== 'done') { continue; }\n  if (!(s.subscribed === true || s.subscribed === 'true')) { continue; }\n  const theirs = String(s.grade || '').toUpperCase().split(',').map(function (g) { return g.trim(); });\n  if (wanted.length > 0 && !theirs.some(function (g) { return wanted.indexOf(g) !== -1; })) { continue; }\n  seen[to] = true;\n  const text = String(req.text || '')\n    .split('{parent}').join(s.parent_name || 'there')\n    .split('{student}').join(s.student_name || 'your child');\n  if (!text.trim()) { continue; }\n  out.push({ json: { to: to, text: text, kind: kind } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "node-004",
+      "name": "Send WhatsApp (Evolution)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://YOUR_EVOLUTION_HOST:8080/message/sendText/YOUR_INSTANCE",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ number: $json.to, text: $json.text, options: { delay: 1200 } }) }}",
+        "options": {
+          "timeout": 15000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2500
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-005",
+      "name": "Log each send",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1160,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "school_broadcasts"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "sent_at": "={{ $now.toISO() }}",
+            "kind": "={{ $('Build outbox').item.json.kind }}",
+            "whatsapp": "={{ $('Build outbox').item.json.to }}",
+            "status": "={{ $json.statusCode >= 200 && $json.statusCode < 300 ? \"sent\" : \"failed \" + ($json.statusCode || $json.error?.message || \"\") }}",
+            "preview": "={{ $('Build outbox').item.json.text.slice(0, 120) }}"
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-006",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        416,
+        304
+      ],
+      "parameters": {
+        "content": "## 07 · Send to subscribers — the only WhatsApp sender\nEvery School Hub message goes through here, so the Evolution instance, the pacing and the log live in one place.\n\n- **Subscribers** = rows in school_families with step=done and subscribed=true. STOP (handled in 06) flips subscribed off.\n- **Grade targeting:** grade '8,5' reaches only families whose grade list overlaps.\n- **Pacing:** one message every 2.5 s plus Evolution's typing delay — WhatsApp bans numbers that blast.\n- **Log:** every send, sent or failed, lands in school_broadcasts.\n- Set YOUR_EVOLUTION_HOST and YOUR_INSTANCE in the send URL, and a Header Auth credential (apikey).",
+        "color": 4,
+        "width": 880,
+        "height": 224
+      }
+    }
+  ],
+  "connections": {
+    "Called by a School Hub workflow": {
+      "main": [
+        [
+          {
+            "node": "Read subscribers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read subscribers": {
+      "main": [
+        [
+          {
+            "node": "Build outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build outbox": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp (Evolution)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp (Evolution)": {
+      "main": [
+        [
+          {
+            "node": "Log each send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

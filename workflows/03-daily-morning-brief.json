@@ -1,0 +1,261 @@
+{
+  "name": "School Hub 03 - Daily Morning Brief",
+  "nodes": [
+    {
+      "id": "node-001",
+      "name": "School schedule (5 PM prev & 6 AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        176,
+        432
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 17 * * 0-4"
+            },
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-002",
+      "name": "Weather today (Open-Meteo)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        400
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.open-meteo.com/v1/forecast?latitude=YOUR_LAT&longitude=YOUR_LON&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,snowfall_sum,weather_code,wind_speed_10m_max,uv_index_max&hourly=temperature_2m,apparent_temperature&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FNew_York&forecast_days=3",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-003",
+      "name": "School calendar (iCal)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        560,
+        560
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-school-cms.example/calendar.ics",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "node-004",
+      "name": "Today's school events",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        688,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "school_events"
+        },
+        "returnAll": true,
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "date",
+              "keyValue": "={{ $now.setZone(\"America/New_York\").plus({ days: $now.setZone(\"America/New_York\").hour >= 12 ? 1 : 0 }).toFormat(\"yyyy-MM-dd\") }}"
+            }
+          ]
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "node-005",
+      "name": "Subscribed families",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        928,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "school_families"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "node-006",
+      "name": "Compose one brief per family",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const TZ = 'America/New_York';\nconst CODES = { 0: 'clear', 1: 'mostly clear', 2: 'partly cloudy', 3: 'cloudy', 45: 'fog', 48: 'fog', 51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 56: 'freezing drizzle', 57: 'freezing drizzle', 61: 'light rain', 63: 'rain', 65: 'heavy rain', 66: 'freezing rain', 67: 'freezing rain', 71: 'light snow', 73: 'snow', 75: 'heavy snow', 77: 'snow grains', 80: 'rain showers', 81: 'rain showers', 82: 'heavy showers', 85: 'snow showers', 86: 'heavy snow showers', 95: 'thunderstorms', 96: 'thunderstorms with hail', 99: 'thunderstorms with hail' };\nconst SNOWY = [71, 73, 75, 77, 85, 86];\nconst WET = [51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 96, 99];\nconst ICY = [56, 57, 66, 67];\nconst r0 = function (x) { return Math.round(Number(x)); };\n// What to wear: coldFeel = feels-like at drop-off, warmFeel = warmest feels-like during school hours.\nfunction outfit(o) {\n  const tips = [];\n  const c = o.coldFeel;\n  if (c <= 20) { tips.push('heavy winter coat, hat, gloves and scarf'); }\n  else if (c <= 35) { tips.push('winter coat, hat and gloves'); }\n  else if (c <= 50) { tips.push('warm jacket or fleece'); }\n  else if (c <= 62) { tips.push('light jacket or sweatshirt'); }\n  else if (c <= 78) { tips.push('t-shirt with a light layer'); }\n  else { tips.push('light, cool clothes and a water bottle'); }\n  if (o.warmFeel - c >= 15) { tips.push('layers (about ' + r0(o.warmFeel - c) + '°F warmer by pickup)'); }\n  if ((o.snow || 0) >= 0.2 || SNOWY.indexOf(o.code) !== -1) { tips.push('snow boots'); }\n  else if ((o.rain || 0) >= 50 || WET.indexOf(o.code) !== -1) { tips.push('rain jacket or umbrella'); }\n  if (ICY.indexOf(o.code) !== -1) { tips.push('icy roads, so leave early'); }\n  if ((o.wind || 0) >= 20) { tips.push('windy, zip up'); }\n  if ((o.uv || 0) >= 6) { tips.push('sunscreen'); }\n  return tips.join(' + ');\n}\n// One school day's weather from an Open-Meteo response (daily index d; hourly arrays cover the same days).\nfunction schoolDay(w, d) {\n  const dl = w.daily || {};\n  const hr = w.hourly || {};\n  if (!dl.time || !dl.time[d]) { return null; }\n  const date = dl.time[d];\n  const hIdx = function (h) { return (hr.time || []).indexOf(date + 'T' + (h < 10 ? '0' + h : h) + ':00'); };\n  const i8 = hIdx(8);\n  const i15 = hIdx(15);\n  const at = function (arr, i, fb) { return (arr && i >= 0 && arr[i] != null) ? arr[i] : fb; };\n  const day = {\n    date: date,\n    hi: dl.temperature_2m_max[d], lo: dl.temperature_2m_min[d],\n    rain: (dl.precipitation_probability_max || [])[d] || 0,\n    snow: (dl.snowfall_sum || [])[d] || 0,\n    wind: (dl.wind_speed_10m_max || [])[d] || 0,\n    uv: (dl.uv_index_max || [])[d] || 0,\n    code: (dl.weather_code || [])[d],\n    dropT: at(hr.temperature_2m, i8, dl.temperature_2m_min[d]),\n    dropFeel: at(hr.apparent_temperature, i8, (dl.apparent_temperature_min || [])[d]),\n    pickT: at(hr.temperature_2m, i15, dl.temperature_2m_max[d]),\n    pickFeel: at(hr.apparent_temperature, i15, (dl.apparent_temperature_max || [])[d])\n  };\n  day.sky = CODES[day.code] || 'mixed';\n  day.wear = outfit({ coldFeel: Math.min(day.dropFeel, day.pickFeel), warmFeel: Math.max(day.dropFeel, day.pickFeel), rain: day.rain, snow: day.snow, wind: day.wind, uv: day.uv, code: day.code });\n  return day;\n}\n// School calendar (iCal) -> [{title, loc, startDate, endDate, time}]\nfunction parseIcs(txt) {\n  const out = [];\n  txt = String(txt || '');\n  if (txt.indexOf('BEGIN:VCALENDAR') === -1) { return out; }\n  const un = txt.replace(/\\r?\\n[ \\t]/g, '');\n  const esc = function (s) { return String(s || '').replace(/\\\\n/gi, ' ').replace(/\\\\([,;\\\\])/g, '$1').replace(/\\s+/g, ' ').trim(); };\n  const blocks = un.split('BEGIN:VEVENT').slice(1);\n  for (const b of blocks) {\n    const body = b.split('END:VEVENT')[0];\n    const get = function (k) { const m = body.match(new RegExp('^' + k + '([;:][^\\\\r\\\\n]*)', 'm')); return m ? m[1] : ''; };\n    const val = function (s) { return s.slice(s.indexOf(':') + 1).trim(); };\n    const toDT = function (s) {\n      const params = s.slice(0, s.indexOf(':'));\n      const v = val(s);\n      const tz = (params.match(/TZID=([^;:]+)/) || [])[1];\n      if (/^\\d{8}$/.test(v)) { return { allDay: true, dt: DateTime.fromFormat(v, 'yyyyMMdd', { zone: TZ }) }; }\n      const dt = /Z$/.test(v) ? DateTime.fromFormat(v, \"yyyyMMdd'T'HHmmss'Z'\", { zone: 'utc' }) : DateTime.fromFormat(v, \"yyyyMMdd'T'HHmmss\", { zone: tz || TZ });\n      return { allDay: false, dt: dt.setZone(TZ) };\n    };\n    const ds = get('DTSTART');\n    if (!ds) { continue; }\n    const s = toDT(ds);\n    if (!s.dt.isValid) { continue; }\n    const de = get('DTEND');\n    const e = de ? toDT(de) : null;\n    const startDate = s.dt.toFormat('yyyy-MM-dd');\n    let endDate = startDate;\n    if (e && e.dt.isValid) {\n      endDate = s.allDay ? e.dt.minus({ days: 1 }).toFormat('yyyy-MM-dd') : e.dt.toFormat('yyyy-MM-dd');\n      if (endDate < startDate) { endDate = startDate; }\n    }\n    const title = esc(val(get('SUMMARY')));\n    if (!title) { continue; }\n    out.push({ title: title, loc: esc(val(get('LOCATION'))), startDate: startDate, endDate: endDate, time: s.allDay ? '' : s.dt.toFormat('h:mm a') });\n  }\n  return out;\n}\nconst onDay = function (list, d) { return list.filter(function (e) { return e.startDate <= d && d <= e.endDate; }); };\nconst forGrade = function (e, grades) {\n  const g = String(e.grades || '').toUpperCase().trim();\n  if (!g || g === 'ALL') { return true; }\n  const eg = g.split(',').map(function (x) { return x.trim(); });\n  return grades.some(function (x) { return eg.indexOf(x) !== -1; });\n};\nconst greetName = function (f) { const n = String(f.parent_name || '').trim(); return (!n || /^(hi|hello|hey|hii+)$/i.test(n)) ? '' : ' ' + n; };\nlet calText = '';\ntry { const c = $('School calendar (iCal)').first().json; calText = c.data || c.body || ''; } catch (e) { calText = ''; }\nconst cal = parseIcs(calText);\n// ---- Daily brief: weather + what to wear + today's events + tomorrow heads-up ----\nconst W = $('Weather today (Open-Meteo)').first().json || {};\nconst now = $now.setZone(TZ);\nconst isEvening = now.hour >= 12;\nconst offset = isEvening ? 1 : 0;\nconst target = now.plus({ days: offset });\nconst nextDay = target.plus({ days: 1 });\nconst today = target.toFormat('yyyy-MM-dd');\nconst tmr = nextDay.toFormat('yyyy-MM-dd');\nconst t = schoolDay(W, offset);\nconst n = schoolDay(W, offset + 1);\nconst wx = [];\nif (t) {\n  wx.push('🌤 *Weather ' + (isEvening ? 'tomorrow' : 'today') + ':* ' + t.sky + ', high ' + r0(t.hi) + '°F / low ' + r0(t.lo) + '°F, ' + t.rain + '% chance of rain/snow' + (t.snow >= 0.1 ? ', ' + t.snow.toFixed(1) + ' in snow' : ''));\n  wx.push('🚸 Drop-off 8 AM: ' + r0(t.dropT) + '°F (feels ' + r0(t.dropFeel) + '°F) · Pickup 3 PM: ' + r0(t.pickT) + '°F (feels ' + r0(t.pickFeel) + '°F)');\n  wx.push('👕 *Wear ' + (isEvening ? 'tomorrow' : 'today') + ':* ' + t.wear);\n} else {\n  wx.push(isEvening ? '🌤 Weather for tomorrow is unavailable this evening.' : '🌤 Weather is unavailable this morning.');\n}\nconst tableEvents = $(\"Today's school events\").all().map(function (i) { return i.json; }).filter(function (e) { return e.event; });\nconst calToday = onDay(cal, today);\nconst calTmr = onDay(cal, tmr);\nconst day = target.toFormat('cccc, LLL d');\nconst tmrName = nextDay.toFormat('cccc');\nconst messages = [];\nfor (const item of $('Subscribed families').all()) {\n  const f = item.json;\n  if (f.step !== 'done' || !(f.subscribed === true || f.subscribed === 'true') || !f.whatsapp) { continue; }\n  const grades = String(f.grade || '').toUpperCase().split(',').map(function (x) { return x.trim(); });\n  const mine = tableEvents.filter(function (e) { return forGrade(e, grades); });\n  const lines = [isEvening ? ('🌙 *Good evening' + greetName(f) + '!* Prep for ' + day) : ('☀️ *Good morning' + greetName(f) + '!* ' + day), ''];\n  lines.push.apply(lines, wx);\n  lines.push('', '🏫 *' + (isEvening ? 'Tomorrow' : 'Today') + ' for ' + (f.student_name || 'your child') + ' (grade ' + (f.grade || '?') + ')*');\n  if (mine.length === 0 && calToday.length === 0) { lines.push('Nothing special on the school calendar.'); }\n  for (const e of calToday) { lines.push('• ' + (e.time ? e.time + ' ' : '') + e.title + (e.loc ? ' (' + e.loc + ')' : '')); }\n  for (const e of mine) { lines.push('• ' + (e.time ? e.time + ' ' : '') + e.event + (e.note ? ': ' + e.note : '')); }\n  if (n || calTmr.length) {\n    lines.push('', '🔜 *Plan ahead for ' + tmrName + '*');\n    if (n) { lines.push(n.sky + ', ' + r0(n.hi) + '°/' + r0(n.lo) + '°F, ' + n.rain + '% rain/snow. Lay out: ' + n.wear); }\n    for (const e of calTmr) { lines.push('• ' + (e.time ? e.time + ' ' : '') + e.title); }\n  }\n  lines.push('', '_Questions? Start with @SchoolBot · @SchoolBot STOP to unsubscribe_');\n  messages.push({ to: f.whatsapp, text: lines.join('\\n') });\n}\nif (messages.length === 0) { return []; }\nreturn [{ json: { kind: 'daily_brief', messages: messages } }];\n"
+      }
+    },
+    {
+      "id": "node-007",
+      "name": "Send via 07",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1408,
+        400
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_07_ID",
+          "cachedResultName": "School Hub 07 - Send to Subscribers"
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "node-008",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        416,
+        304
+      ],
+      "parameters": {
+        "content": "## 03 · Weather + what to wear + school calendar\n- Open-Meteo forecast for your school (set YOUR_LAT / YOUR_LON): drop-off 8 AM and pickup 3 PM feels-like, rain/snow, wind, UV -> clothing tip.\n- Events: the school's own iCal feed + any rows you add to **school_events** (date yyyy-MM-dd, time, event, grades, note).\n- If the calendar can't be read, the message still goes out with the weather.\n- 6 AM on school days, plus a 5 PM preview the evening before. Sends through 07.",
+        "color": 6,
+        "width": 1120,
+        "height": 224
+      }
+    }
+  ],
+  "connections": {
+    "School schedule (5 PM prev & 6 AM)": {
+      "main": [
+        [
+          {
+            "node": "Weather today (Open-Meteo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weather today (Open-Meteo)": {
+      "main": [
+        [
+          {
+            "node": "School calendar (iCal)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "School calendar (iCal)": {
+      "main": [
+        [
+          {
+            "node": "Today's school events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Today's school events": {
+      "main": [
+        [
+          {
+            "node": "Subscribed families",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Subscribed families": {
+      "main": [
+        [
+          {
+            "node": "Compose one brief per family",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose one brief per family": {
+      "main": [
+        [
+          {
+            "node": "Send via 07",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/New_York",
+    "binaryMode": "separate"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
